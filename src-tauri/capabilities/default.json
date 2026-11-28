@@ -1,0 +1,23 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Scoped least-privilege capabilities for SyncPulse LAN desktop client",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "dialog:default",
+    "autostart:allow-enable",
+    "autostart:allow-disable",
+    "autostart:allow-is-enabled",
+    {
+      "identifier": "shell:allow-spawn",
+      "allow": [
+        {
+          "name": "binaries/syncthing",
+          "sidecar": true,
+          "args": ["serve", "--no-browser", "--no-restart", "--no-upgrade"]
+        }
+      ]
+    }
+  ]
+}

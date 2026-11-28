@@ -1,0 +1,6 @@
+{
+  "name": "云脉同步 SyncPulse",
+  "description": "个人局域网及异地跨端文件同步空间，基于 Syncthing 分块索引与主节点镜像架构，支持断点续传、增量同步、冷视频按需占位与 macOS Finder 极简桌面体验。",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

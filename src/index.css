@@ -1,0 +1,103 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    font-family: var(--font-sans);
+    background-color: #FFFFFF;
+    color: #1D1D1F;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Authentic macOS Finder surface depth & micro-interactions */
+.macos-surface {
+  background-color: #FFFFFF;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.03),
+    0 0 0 0.5px rgba(255, 255, 255, 0.7) inset;
+}
+
+.macos-segmented {
+  background-color: rgba(118, 118, 128, 0.12);
+  box-shadow: inset 0 0.5px 1px rgba(0, 0, 0, 0.06);
+}
+
+.macos-segmented-active {
+  background-color: #FFFFFF;
+  box-shadow:
+    0 1px 2.5px rgba(0, 0, 0, 0.09),
+    0 0.5px 0.5px rgba(0, 0, 0, 0.04);
+}
+
+.macos-sidebar-active {
+  background: linear-gradient(180deg, #1686FF 0%, #007AFF 100%);
+  box-shadow:
+    0 1px 2px rgba(0, 122, 255, 0.24),
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.24);
+}
+
+/* macOS folded-corner Finder document sheet */
+.finder-doc-sheet {
+  position: relative;
+  background: linear-gradient(180deg, #FFFFFF 0%, #FBFBFD 100%);
+  border: 1px solid rgba(0, 0, 0, 0.09);
+  box-shadow:
+    0 2px 6px rgba(0, 0, 0, 0.045),
+    0 1px 2px rgba(0, 0, 0, 0.03);
+}
+
+.finder-doc-sheet::after {
+  content: "";
+  position: absolute;
+  top: -1px;
+  right: -1px;
+  width: 14px;
+  height: 14px;
+  background: linear-gradient(225deg, #FAFAFC 46%, #E5E5EA 48%, #F2F2F7 52%, #FFFFFF 100%);
+  border-bottom-left-radius: 3px;
+  box-shadow: -1px 1px 2px rgba(0, 0, 0, 0.05);
+}
+
+/* Refined macOS-inspired subtle scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, 0.13);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 0, 0, 0.26);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
