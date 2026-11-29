@@ -6,14 +6,17 @@ import {
   Folder,
   FolderOpen,
   HardDrive,
+  Image as ImageIcon,
   Monitor,
   Server,
+  Settings,
 } from 'lucide-react';
 import type { DeviceNode, StorageSummary, SyncFolder } from '../shared/types';
 import { formatBytes } from '../lib/format';
 
 export type NavSection =
   | 'all'
+  | 'images'
   | 'videos'
   | 'documents'
   | 'conflicts'
@@ -28,6 +31,7 @@ interface SidebarProps {
   onSelectFolder: (folderId: string) => void;
   counts: {
     all: number;
+    images: number;
     videos: number;
     documents: number;
     conflicts: number;
@@ -70,15 +74,10 @@ export function Sidebar({
   const countClass = (active: boolean) =>
     `text-[11px] font-mono tabular-nums ${active ? 'text-white/85' : 'text-[#86868B]'}`;
 
-  const extractLanIp = (raw: string) => {
-    const match = raw.match(/\d{1,3}(?:\.\d{1,3}){3}/);
-    return match ? match[0] : '局域网';
-  };
-
   return (
-    <aside className="w-[248px] shrink-0 h-full bg-[#F3F3F6]/95 backdrop-blur-xl border-r border-black/[0.08] flex flex-col justify-between select-none">
+    <aside className="w-[238px] shrink-0 h-full bg-[#F3F3F6]/95 backdrop-blur-xl border-r border-black/[0.08] flex flex-col justify-between select-none">
       <div className="flex flex-col min-h-0 flex-1 overflow-y-auto px-3 pt-4 pb-3">
-        {/* Authentic macOS Finder Brand Header */}
+        {/* Brand Header */}
         <div className="flex items-center justify-between px-2 pb-4 mb-0.5">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-7 h-7 rounded-[8px] bg-gradient-to-b from-[#1A88FF] to-[#007AFF] shadow-[0_1px_3px_rgba(0,122,255,0.3),inset_0_0.5px_0_rgba(255,255,255,0.3)] flex items-center justify-center shrink-0">
@@ -90,16 +89,16 @@ export function Sidebar({
           </div>
           <span
             className="text-[11px] text-[#86868B] whitespace-nowrap"
-            title={wsConnected ? '局域网主服务器实时通道已连接' : '正在重新连接局域网主服务器'}
+            title={wsConnected ? '局域网主服务器实时在线' : '正在重新连接'}
           >
             {wsConnected ? '局域网在线' : '重连中'}
           </span>
         </div>
 
-        {/* Section 1: 同步空间 */}
+        {/* Section 1: 我的文件 */}
         <div className="mb-5">
           <div className="px-2.5 mb-1.5 text-[11px] font-semibold text-[#86868B] tracking-[0.02em]">
-            同步空间
+            我的文件
           </div>
           <nav className="space-y-0.5">
             <button
@@ -111,7 +110,27 @@ export function Sidebar({
                 <FolderOpen className={iconClass(activeSection === 'all' && !selectedFolderId)} />
                 <span className="truncate">全部文件</span>
               </span>
-              <span className={countClass(activeSection === 'all' && !selectedFolderId)}>{counts.all}</span>
+              {counts.all > 0 && (
+                <span className={countClass(activeSection === 'all' && !selectedFolderId)}>
+                  {counts.all}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onSelectSection('images')}
+              className={navItemClass(activeSection === 'images' && !selectedFolderId)}
+            >
+              <span className="flex items-center gap-2.5 truncate">
+                <ImageIcon className={iconClass(activeSection === 'images' && !selectedFolderId)} />
+                <span className="truncate">图片</span>
+              </span>
+              {counts.images > 0 && (
+                <span className={countClass(activeSection === 'images' && !selectedFolderId)}>
+                  {counts.images}
+                </span>
+              )}
             </button>
 
             <button
@@ -121,9 +140,13 @@ export function Sidebar({
             >
               <span className="flex items-center gap-2.5 truncate">
                 <Film className={iconClass(activeSection === 'videos' && !selectedFolderId)} />
-                <span className="truncate">视频素材库</span>
+                <span className="truncate">视频</span>
               </span>
-              <span className={countClass(activeSection === 'videos' && !selectedFolderId)}>{counts.videos}</span>
+              {counts.videos > 0 && (
+                <span className={countClass(activeSection === 'videos' && !selectedFolderId)}>
+                  {counts.videos}
+                </span>
+              )}
             </button>
 
             <button
@@ -133,48 +156,46 @@ export function Sidebar({
             >
               <span className="flex items-center gap-2.5 truncate">
                 <FileText className={iconClass(activeSection === 'documents' && !selectedFolderId)} />
-                <span className="truncate">办公文档</span>
+                <span className="truncate">文档</span>
               </span>
-              <span className={countClass(activeSection === 'documents' && !selectedFolderId)}>{counts.documents}</span>
+              {counts.documents > 0 && (
+                <span className={countClass(activeSection === 'documents' && !selectedFolderId)}>
+                  {counts.documents}
+                </span>
+              )}
             </button>
 
-            <button
-              type="button"
-              onClick={() => onSelectSection('conflicts')}
-              className={navItemClass(activeSection === 'conflicts')}
-            >
-              <span className="flex items-center gap-2.5 truncate">
-                <AlertTriangle
-                  className={`w-[15px] h-[15px] shrink-0 ${
-                    activeSection === 'conflicts'
-                      ? 'text-white'
-                      : counts.conflicts > 0
-                        ? 'text-[#D97706]'
-                        : 'text-[#86868B]'
-                  }`}
-                />
-                <span className="truncate">冲突与历史版本</span>
-              </span>
-              <span
-                className={`text-[11px] font-mono tabular-nums ${
-                  activeSection === 'conflicts'
-                    ? 'text-white/90'
-                    : counts.conflicts > 0
-                      ? 'text-[#D97706] font-semibold'
-                      : 'text-[#86868B]'
-                }`}
+            {counts.conflicts > 0 && (
+              <button
+                type="button"
+                onClick={() => onSelectSection('conflicts')}
+                className={navItemClass(activeSection === 'conflicts')}
               >
-                {counts.conflicts}
-              </span>
-            </button>
+                <span className="flex items-center gap-2.5 truncate">
+                  <AlertTriangle
+                    className={`w-[15px] h-[15px] shrink-0 ${
+                      activeSection === 'conflicts' ? 'text-white' : 'text-[#D97706]'
+                    }`}
+                  />
+                  <span className="truncate">冲突文件</span>
+                </span>
+                <span
+                  className={`text-[11px] font-mono tabular-nums ${
+                    activeSection === 'conflicts' ? 'text-white/90' : 'text-[#D97706] font-semibold'
+                  }`}
+                >
+                  {counts.conflicts}
+                </span>
+              </button>
+            )}
           </nav>
         </div>
 
-        {/* Section 2: 各电脑同步目录（局域网多端互通） */}
+        {/* Section 2: 局域网共享目录 */}
         <div className="mb-5 pt-4 border-t border-black/[0.06]">
           <div className="px-2.5 mb-2 flex items-center justify-between">
             <span className="text-[11px] font-semibold text-[#86868B] tracking-[0.02em]">
-              局域网共享目录
+              同步目录
             </span>
             <button
               type="button"
@@ -184,19 +205,14 @@ export function Sidebar({
               管理
             </button>
           </div>
-          <div className="space-y-3">
+          <div className="space-y-2.5">
             {clientDevices.map((dev) => {
               const devFolders = syncFolders.filter((f) => f.deviceId === dev.id);
               return (
                 <div key={dev.id}>
-                  <div className="px-2.5 py-0.5 flex items-center justify-between text-[11.5px] text-[#6E6E73]">
-                    <span className="flex items-center gap-1.5 font-medium text-[#3A3A3C] truncate">
-                      <Monitor className="w-3.5 h-3.5 text-[#86868B] shrink-0" />
-                      <span className="truncate">{dev.name}</span>
-                    </span>
-                    <span className="text-[10px] font-mono tabular-nums text-[#9A9AA0] shrink-0 ml-1">
-                      {extractLanIp(dev.ipAddress)}
-                    </span>
+                  <div className="px-2.5 py-0.5 flex items-center gap-1.5 text-[11.5px] font-medium text-[#6E6E73]">
+                    <Monitor className="w-3.5 h-3.5 text-[#86868B] shrink-0" />
+                    <span className="truncate">{dev.name}</span>
                   </div>
 
                   {devFolders.length === 0 ? (
@@ -205,7 +221,7 @@ export function Sidebar({
                       onClick={() => onSelectSection('devices')}
                       className="w-full text-left pl-7 pr-2.5 py-1 text-[11.5px] text-[#86868B] hover:text-[#007AFF] cursor-pointer"
                     >
-                      + 添加同步目录
+                      + 添加目录
                     </button>
                   ) : (
                     <div className="mt-0.5 space-y-0.5">
@@ -231,7 +247,9 @@ export function Sidebar({
                               />
                               <span className="truncate">{folder.name}</span>
                             </span>
-                            <span className={countClass(isActive)}>{folder.fileCount}</span>
+                            {folder.fileCount > 0 && (
+                              <span className={countClass(isActive)}>{folder.fileCount}</span>
+                            )}
                           </button>
                         );
                       })}
@@ -243,10 +261,10 @@ export function Sidebar({
           </div>
         </div>
 
-        {/* Section 3: 传输与管理 */}
+        {/* Section 3: 工具与设置 */}
         <div className="pt-4 border-t border-black/[0.06]">
           <div className="px-2.5 mb-1.5 text-[11px] font-semibold text-[#86868B] tracking-[0.02em]">
-            传输与管理
+            工具与设置
           </div>
           <nav className="space-y-0.5">
             <button
@@ -256,7 +274,7 @@ export function Sidebar({
             >
               <span className="flex items-center gap-2.5 truncate">
                 <Activity className={iconClass(activeSection === 'transfers')} />
-                <span className="truncate">传输进度仪表板</span>
+                <span className="truncate">传输列表</span>
               </span>
               {counts.activeTransfers > 0 && (
                 <span className={countClass(activeSection === 'transfers')}>
@@ -272,10 +290,7 @@ export function Sidebar({
             >
               <span className="flex items-center gap-2.5 truncate">
                 <HardDrive className={iconClass(activeSection === 'storage')} />
-                <span className="truncate">存储空间优化</span>
-              </span>
-              <span className={countClass(activeSection === 'storage')}>
-                {storage.placeholderCount > 0 ? `省 ${formatBytes(storage.reclaimedByPlaceholderBytes, 1)}` : ''}
+                <span className="truncate">空间管理</span>
               </span>
             </button>
 
@@ -285,8 +300,8 @@ export function Sidebar({
               className={navItemClass(activeSection === 'devices')}
             >
               <span className="flex items-center gap-2.5 truncate">
-                <Monitor className={iconClass(activeSection === 'devices')} />
-                <span className="truncate">我的电脑与目录</span>
+                <Settings className={iconClass(activeSection === 'devices')} />
+                <span className="truncate">电脑与设置</span>
               </span>
               <span className={countClass(activeSection === 'devices')}>
                 {clientDevices.length}台
@@ -297,24 +312,18 @@ export function Sidebar({
       </div>
 
       {/* Bottom Compact Storage Gauge */}
-      <div className="px-4 py-3.5 border-t border-black/[0.07] bg-[#EAEAEF]/55">
+      <div className="px-4 py-3 border-t border-black/[0.07] bg-[#EAEAEF]/55">
         <div className="flex items-center justify-between text-[11.5px] mb-1.5">
-          <span className="text-[#6E6E73] font-medium">本机已占磁盘</span>
+          <span className="text-[#6E6E73]">已用空间</span>
           <span className="font-mono tabular-nums font-medium text-[#1D1D1F]">
-            {formatBytes(storage.localUsedBytes, 1)}
+            {formatBytes(storage.localUsedBytes, 1)} / {formatBytes(storage.localCapacityBytes, 0)}
           </span>
         </div>
-        <div className="h-[5px] w-full bg-black/[0.08] rounded-full overflow-hidden mb-1.5">
+        <div className="h-[5px] w-full bg-black/[0.08] rounded-full overflow-hidden">
           <div
             className="h-full bg-gradient-to-r from-[#007AFF] to-[#3498FF] rounded-full transition-all duration-300"
-            style={{ width: `${Math.max(4, localPercent)}%` }}
+            style={{ width: `${storage.localUsedBytes > 0 ? Math.max(3, localPercent) : 0}%` }}
           />
-        </div>
-        <div className="flex items-center justify-between text-[11px] text-[#86868B] tabular-nums">
-          <span>主服 {formatBytes(storage.masterTotalBytes, 1)}</span>
-          <span className="text-[#16A34A] font-medium">
-            占位省 {formatBytes(storage.reclaimedByPlaceholderBytes, 1)}
-          </span>
         </div>
       </div>
     </aside>

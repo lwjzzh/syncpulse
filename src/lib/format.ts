@@ -75,10 +75,19 @@ export function getDocumentVisual(fileName: string): DocumentVisualSpec {
       return { ext, label: 'PPT 演示文稿', accentColor: '#EA580C', tintBg: '#FFF7ED' };
     case 'PDF':
       return { ext, label: 'PDF 文档', accentColor: '#DC2626', tintBg: '#FEF2F2' };
+    case 'JPG':
+    case 'JPEG':
+    case 'PNG':
+    case 'WEBP':
+    case 'GIF':
+    case 'BMP':
+    case 'AVIF':
+    case 'HEIC':
+      return { ext, label: '图片', accentColor: '#0284C7', tintBg: '#F0F9FF' };
     case 'MD':
     case 'TXT':
       return { ext, label: '纯文本', accentColor: '#475569', tintBg: '#F8FAFC' };
     default:
-      return { ext: ext.slice(0, 4), label: '同步文件', accentColor: '#64748B', tintBg: '#F8FAFC' };
+      return { ext: ext.slice(0, 4), label: '文件', accentColor: '#64748B', tintBg: '#F8FAFC' };
   }
 }

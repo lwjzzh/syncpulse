@@ -43,10 +43,6 @@ import {
   VAULT_DIR,
   writeBlock,
 } from './server/storage.ts';
-import {
-  generateOneClickWindowsInstaller,
-  generateWindowsAgentBundle,
-} from './server/windowsAgentGenerator.ts';
 
 dotenv.config();
 
@@ -68,6 +64,9 @@ const SAFE_INLINE_EXACT_MIMES = new Set([
   'image/jpeg',
   'image/webp',
   'image/gif',
+  'image/bmp',
+  'image/avif',
+  'image/x-icon',
   'application/pdf',
 ]);
 
@@ -79,8 +78,15 @@ function isSafeInlineMime(mime: string): boolean {
   return SAFE_INLINE_EXACT_MIMES.has(normalized);
 }
 
-// Temporary newly-created device plain tokens (in-memory only for immediate copy/download)
-const recentDeviceTokens = new Map<string, string>();
+const SAFE_RASTER_THUMBNAIL_RE = /^data:image\/(jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+
+function isSafeRasterThumbnailDataUrl(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length <= 512 * 1024 &&
+    SAFE_RASTER_THUMBNAIL_RE.test(value)
+  );
+}
 
 // Short-lived 6-digit LAN pairing codes per device (10 min expiry)
 const pairingCodes = new Map<string, { code: string; expiresAt: number }>();
@@ -244,6 +250,22 @@ async function startServer(): Promise<void> {
     const url = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
     if (url.pathname !== '/ws') {
       return;
+    }
+    const origin = request.headers.origin;
+    if (origin) {
+      const rawHost = request.headers['x-forwarded-host'] || request.headers.host || '';
+      const expectedHost = String(rawHost).split(',')[0].trim();
+      let originOk = false;
+      try {
+        originOk = Boolean(expectedHost) && new URL(origin).host === expectedHost;
+      } catch {
+        originOk = false;
+      }
+      if (!originOk) {
+        socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+        socket.destroy();
+        return;
+      }
     }
     const token = url.searchParams.get('token') || '';
     const sess = activeSessions.get(token);
@@ -433,24 +455,7 @@ async function startServer(): Promise<void> {
     getDb().prepare('UPDATE files SET last_accessed_at = ? WHERE id = ?').run(now, file.id);
 
     if (!fs.existsSync(fullPath)) {
-      // Provide clean metadata manifest download for pre-seeded large video entries whose multi-GB raw payload isn't bundled in container
-      const manifest = JSON.stringify(
-        {
-          fileName: file.name,
-          relPath: file.relPath,
-          sizeBytes: file.sizeBytes,
-          blockSize: file.blockSize,
-          blockCount: file.blockCount,
-          fileHash: file.fileHash,
-          storageMode: file.storageMode,
-          note: '此为演示索引记录；您自行上传的视频与文档均会以真实实体文件落盘并支持原片流式播放与下载。',
-        },
-        null,
-        2
-      );
-      res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(file.name + '.syncpulse-meta.json')}`);
-      res.send(manifest);
+      res.status(404).json({ error: '文件实体不存在或尚未完成同步' });
       return;
     }
 
@@ -535,92 +540,6 @@ async function startServer(): Promise<void> {
     const storage = computeStorageSummary();
     broadcast('storage:updated', storage);
     res.json({ reclaimedCount: targets.length, storage, files: getAllFiles() });
-  });
-
-  app.post('/api/files/:id/simulate-conflict', requireAuth, (req, res) => {
-    const row = getDb().prepare('SELECT * FROM files WHERE id = ?').get(req.params.id) as Record<string, unknown> | undefined;
-    if (!row) {
-      res.status(404).json({ error: '文件不存在' });
-      return;
-    }
-    const primary = mapFileRow(row);
-    const conflictDeviceId = typeof req.body?.deviceId === 'string' ? req.body.deviceId : 'PC-B-7F2A';
-    const conflictDeviceName =
-      typeof req.body?.deviceName === 'string' ? req.body.deviceName : '电脑B';
-
-    const conflictName = buildSyncthingConflictName(primary.name, conflictDeviceId);
-    const folderPrefix = primary.relPath.includes('/') ? primary.relPath.slice(0, primary.relPath.lastIndexOf('/') + 1) : '';
-    const conflictRelPath = `${folderPrefix}${conflictName}`;
-    const conflictId = `conflict-${crypto.randomBytes(6).toString('hex')}`;
-    const now = new Date().toISOString();
-    const conflictSize = Math.round(primary.sizeBytes * 1.03) + 4096;
-    const conflictHash = crypto.createHash('sha256').update(`${conflictId}:${now}`).digest('hex');
-
-    getDb()
-      .prepare(`
-        INSERT INTO files (
-          id, name, rel_path, folder, folder_id, category, mime_type, size_bytes,
-          block_size, block_count, file_hash, duration_sec, thumbnail_url,
-          storage_mode, sync_state, version, origin_device_id, origin_device_name,
-          is_conflict, conflict_of_id, last_accessed_at, updated_at, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `)
-      .run(
-        conflictId,
-        conflictName,
-        conflictRelPath,
-        primary.folder,
-        primary.folderId,
-        primary.category,
-        primary.mimeType,
-        conflictSize,
-        primary.blockSize,
-        Math.max(1, Math.ceil(conflictSize / primary.blockSize)),
-        conflictHash,
-        primary.durationSec,
-        primary.thumbnailUrl,
-        'local_mirror',
-        'conflict',
-        primary.version,
-        conflictDeviceId,
-        conflictDeviceName,
-        1,
-        primary.id,
-        now,
-        now,
-        now
-      );
-
-    getDb().prepare("UPDATE files SET sync_state = 'conflict', updated_at = ? WHERE id = ?").run(now, primary.id);
-    getDb()
-      .prepare(`
-        INSERT INTO file_versions (
-          id, file_id, version, size_bytes, file_hash, device_name, note,
-          is_conflict_copy, conflict_filename, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `)
-      .run(
-        `ver-${crypto.randomBytes(6).toString('hex')}`,
-        primary.id,
-        primary.version,
-        conflictSize,
-        conflictHash,
-        conflictDeviceName,
-        '多端并发编辑检测到版本分叉，已按 Syncthing 规范保留冲突副本',
-        1,
-        conflictName,
-        now
-      );
-
-    const updatedPrimary = mapFileRow(getDb().prepare('SELECT * FROM files WHERE id = ?').get(primary.id) as Record<string, unknown>);
-    const createdConflict = mapFileRow(getDb().prepare('SELECT * FROM files WHERE id = ?').get(conflictId) as Record<string, unknown>);
-    const storage = computeStorageSummary();
-
-    broadcast('file:updated', updatedPrimary);
-    broadcast('file:synced', createdConflict);
-    broadcast('folder:updated', getAllSyncFolders());
-    broadcast('storage:updated', storage);
-    res.json({ conflictFile: createdConflict, primaryFile: updatedPrimary, storage });
   });
 
   app.post('/api/files/:id/resolve-conflict', requireAuth, (req, res) => {
@@ -840,14 +759,15 @@ async function startServer(): Promise<void> {
       renameVaultFile(existing.relPath, nextRelPath);
     }
 
+    const nextCategory = classifyFileCategory(sanitizedName, existing.mimeType);
     const now = new Date().toISOString();
     getDb()
       .prepare(`
         UPDATE files
-        SET name = ?, rel_path = ?, folder = ?, folder_id = ?, updated_at = ?
+        SET name = ?, rel_path = ?, folder = ?, folder_id = ?, category = ?, updated_at = ?
         WHERE id = ?
       `)
-      .run(sanitizedName, nextRelPath, nextFolderName, nextFolderId, now, existing.id);
+      .run(sanitizedName, nextRelPath, nextFolderName, nextFolderId, nextCategory, now, existing.id);
 
     const updated = mapFileRow(
       getDb().prepare('SELECT * FROM files WHERE id = ?').get(existing.id) as Record<string, unknown>
@@ -881,7 +801,10 @@ async function startServer(): Promise<void> {
 
   app.post('/api/transfers/init', requireAuth, (req, res) => {
     try {
-      const fileName = typeof req.body?.fileName === 'string' ? req.body.fileName.trim() : '';
+      const fileName =
+        typeof req.body?.fileName === 'string'
+          ? req.body.fileName.replace(/[\\/:*?"<>|\0\r\n]/g, '').trim()
+          : '';
       const rawRelPath = typeof req.body?.relPath === 'string' ? req.body.relPath : fileName;
       const requestedFolderId =
         typeof req.body?.folderId === 'string' && req.body.folderId.trim() ? req.body.folderId.trim() : null;
@@ -908,12 +831,9 @@ async function startServer(): Promise<void> {
       const linkMode: LinkMode = req.body?.linkMode === 'remote' ? 'remote' : 'lan';
       const compressionEnabled = Boolean(req.body?.compressionEnabled);
       const durationSec = typeof req.body?.durationSec === 'number' && Number.isFinite(req.body.durationSec) ? Math.round(req.body.durationSec) : null;
-      const thumbnailUrl =
-        typeof req.body?.thumbnailUrl === 'string' &&
-        req.body.thumbnailUrl.startsWith('data:image/') &&
-        req.body.thumbnailUrl.length <= 512 * 1024
-          ? req.body.thumbnailUrl
-          : null;
+      const thumbnailUrl = isSafeRasterThumbnailDataUrl(req.body?.thumbnailUrl)
+        ? req.body.thumbnailUrl
+        : null;
       const baseVersion = typeof req.body?.baseVersion === 'number' ? req.body.baseVersion : null;
 
       if (!fileName || blockHashes.length === 0 || blockHashes.length > 20000 || !blockHashes.every(isValidSha256)) {
@@ -1341,7 +1261,6 @@ async function startServer(): Promise<void> {
     const suffix = crypto.randomBytes(2).toString('hex').toUpperCase();
     const id = `WIN-${suffix}`;
     const tok = generateDeviceToken();
-    recentDeviceTokens.set(id, tok.raw);
     const now = new Date().toISOString();
 
     getDb()
@@ -1399,7 +1318,6 @@ async function startServer(): Promise<void> {
       return;
     }
     const tok = generateDeviceToken();
-    recentDeviceTokens.set(req.params.id, tok.raw);
     getDb()
       .prepare('UPDATE devices SET token_hash = ?, token_preview = ? WHERE id = ?')
       .run(tok.hash, tok.preview, req.params.id);
@@ -1410,11 +1328,15 @@ async function startServer(): Promise<void> {
   });
 
   app.post('/api/devices/:id/pairing-code', requireAuth, (req, res) => {
-    const existing = getDb().prepare('SELECT id, name FROM devices WHERE id = ?').get(req.params.id) as
-      | { id: string; name: string }
+    const existing = getDb().prepare('SELECT id, name, is_master FROM devices WHERE id = ?').get(req.params.id) as
+      | { id: string; name: string; is_master: number }
       | undefined;
     if (!existing) {
       res.status(404).json({ error: '设备不存在' });
+      return;
+    }
+    if (existing.is_master) {
+      res.status(400).json({ error: '不可为主服务器节点生成客户端配对码' });
       return;
     }
     const code = String(crypto.randomInt(100000, 1000000));
@@ -1475,38 +1397,6 @@ async function startServer(): Promise<void> {
     res.json({ device, syncFolders: getAllSyncFolders() });
   });
 
-  app.get('/api/devices/:id/quick-installer', requireDownloadAuth, (req, res) => {
-    const row = getDb().prepare('SELECT * FROM devices WHERE id = ?').get(req.params.id) as Record<string, unknown> | undefined;
-    if (!row) {
-      res.status(404).json({ error: '设备不存在' });
-      return;
-    }
-    const device = mapDeviceRow(row);
-    const settings = getSettings();
-    const hostUrl = `${req.protocol}://${req.headers['x-forwarded-host'] || req.headers.host || '192.168.1.10:3000'}`;
-    const masterUrl = settings.masterLanUrl || hostUrl;
-
-    // Ensure the one-click installer always carries a valid, immediately usable device token
-    let plainToken = recentDeviceTokens.get(device.id);
-    if (!plainToken) {
-      const tok = generateDeviceToken();
-      recentDeviceTokens.set(device.id, tok.raw);
-      getDb()
-        .prepare('UPDATE devices SET token_hash = ?, token_preview = ? WHERE id = ?')
-        .run(tok.hash, tok.preview, device.id);
-      plainToken = tok.raw;
-    }
-
-    const installerCmd = generateOneClickWindowsInstaller(device, settings, masterUrl, plainToken, getAllSyncFolders());
-    const safeFileName = `云脉同步-${device.name.replace(/[\\/:*?"<>|]/g, '')}-一键安装.cmd`;
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'no-referrer');
-    res.setHeader('Cache-Control', 'private, no-store');
-    res.setHeader('Content-Type', 'application/octet-stream');
-    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(safeFileName)}`);
-    res.send(installerCmd);
-  });
-
   app.delete('/api/devices/:id', requireAuth, (req, res) => {
     const existing = getDb().prepare('SELECT is_master FROM devices WHERE id = ?').get(req.params.id) as { is_master: number } | undefined;
     if (!existing) {
@@ -1517,12 +1407,12 @@ async function startServer(): Promise<void> {
       res.status(400).json({ error: '不可移除主服务器节点' });
       return;
     }
-    recentDeviceTokens.delete(req.params.id);
     pairingCodes.delete(req.params.id);
     getDb().prepare('UPDATE files SET folder_id = NULL WHERE folder_id IN (SELECT id FROM sync_folders WHERE device_id = ?)').run(req.params.id);
     getDb().prepare('DELETE FROM sync_folders WHERE device_id = ?').run(req.params.id);
     getDb().prepare('DELETE FROM devices WHERE id = ?').run(req.params.id);
     const syncFolders = getAllSyncFolders();
+    broadcast('device:deleted', { id: req.params.id });
     broadcast('folder:updated', syncFolders);
     res.json({ ok: true, devices: getAllDevices(), syncFolders });
   });
@@ -1616,52 +1506,6 @@ async function startServer(): Promise<void> {
     res.json({ ok: true, syncFolders });
   });
 
-  app.get('/api/devices/:id/agent-bundle', requireDownloadAuth, (req, res) => {
-    const row = getDb().prepare('SELECT * FROM devices WHERE id = ?').get(req.params.id) as Record<string, unknown> | undefined;
-    if (!row) {
-      res.status(404).json({ error: '设备不存在' });
-      return;
-    }
-    const device = mapDeviceRow(row);
-    const settings = getSettings();
-    const hostUrl = `${req.protocol}://${req.headers['x-forwarded-host'] || req.headers.host || '192.168.1.10:3000'}`;
-    const masterUrl = settings.masterLanUrl || hostUrl;
-    const tokenHint = recentDeviceTokens.get(device.id) || '请点击“重置令牌”生成并填入专属设备令牌';
-
-    const bundle = generateWindowsAgentBundle(device, settings, masterUrl, tokenHint, getAllSyncFolders());
-    const fileParam = typeof req.query.file === 'string' ? req.query.file : '';
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'no-referrer');
-    res.setHeader('Cache-Control', 'private, no-store');
-
-    if (fileParam === 'agent') {
-      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
-      res.setHeader('Content-Disposition', 'attachment; filename="syncpulse-agent.mjs"');
-      res.send(bundle.agentScript);
-      return;
-    }
-    if (fileParam === 'ps1') {
-      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-      res.setHeader('Content-Disposition', 'attachment; filename="start-syncpulse.ps1"');
-      res.send(bundle.powershellLauncher);
-      return;
-    }
-    if (fileParam === 'bat') {
-      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-      res.setHeader('Content-Disposition', 'attachment; filename="install-windows-task.bat"');
-      res.send(bundle.taskInstallerBat);
-      return;
-    }
-    if (fileParam === 'stignore') {
-      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-      res.setHeader('Content-Disposition', 'attachment; filename=".stignore"');
-      res.send(bundle.stignoreFile);
-      return;
-    }
-
-    res.json({ device, bundle });
-  });
-
   // ==================== Settings ====================
 
   app.patch('/api/settings', requireAuth, (req, res) => {
@@ -1698,6 +1542,10 @@ async function startServer(): Promise<void> {
     const updated = getSettings();
     broadcast('settings:updated', updated);
     res.json({ settings: updated });
+  });
+
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: '接口不存在' });
   });
 
   // ==================== Vite / Static Frontend ====================

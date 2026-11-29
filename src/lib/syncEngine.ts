@@ -24,13 +24,77 @@ export async function sha256Buffer(buffer: ArrayBuffer): Promise<string> {
 }
 
 /**
+ * Generates a crisp downscaled JPEG thumbnail (max 640px) directly in the browser for uploaded images
+ * so thumbnails load instantaneously in both grid and list views.
+ */
+export async function extractImageThumbnail(file: File): Promise<string | null> {
+  if (classifyFileCategory(file.name, file.type) !== 'image') {
+    return null;
+  }
+
+  return new Promise((resolve) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    let finished = false;
+
+    const cleanup = (result: string | null) => {
+      if (finished) return;
+      finished = true;
+      URL.revokeObjectURL(objectUrl);
+      resolve(result);
+    };
+
+    const timeout = window.setTimeout(() => cleanup(null), 5000);
+
+    img.onload = () => {
+      window.clearTimeout(timeout);
+      try {
+        const maxDim = 640;
+        const w = img.naturalWidth || 1;
+        const h = img.naturalHeight || 1;
+        const scale = Math.min(1, maxDim / Math.max(w, h));
+        const targetW = Math.max(1, Math.round(w * scale));
+        const targetH = Math.max(1, Math.round(h * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          cleanup(null);
+          return;
+        }
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, targetW, targetH);
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+        cleanup(dataUrl.length <= 512 * 1024 ? dataUrl : null);
+      } catch {
+        cleanup(null);
+      }
+    };
+
+    img.onerror = () => {
+      window.clearTimeout(timeout);
+      cleanup(null);
+    };
+
+    img.src = objectUrl;
+  });
+}
+
+/**
  * Automatically extracts a representative video frame (16:9 JPEG data URL) and exact duration
  * directly in the browser using HTML5 <video> + <canvas>.
  */
 export async function extractVideoFrameAndDuration(
   file: File
 ): Promise<{ thumbnailUrl: string | null; durationSec: number | null }> {
-  if (classifyFileCategory(file.name, file.type) !== 'video') {
+  const category = classifyFileCategory(file.name, file.type);
+  if (category === 'image') {
+    const thumbnailUrl = await extractImageThumbnail(file);
+    return { thumbnailUrl, durationSec: null };
+  }
+  if (category !== 'video') {
     return { thumbnailUrl: null, durationSec: null };
   }
 
@@ -141,7 +205,7 @@ export async function startResumableBlockUpload(opts: UploadFileOptions): Promis
   } = opts;
 
   try {
-    // 1. Auto-capture video frame thumbnail + duration if video
+    // 1. Auto-capture video frame thumbnail or compressed image thumbnail
     const { thumbnailUrl, durationSec } = await extractVideoFrameAndDuration(file);
 
     // 2. Compute Syncthing BEP v1 dynamic block size & SHA-256 hash list
@@ -156,7 +220,9 @@ export async function startResumableBlockUpload(opts: UploadFileOptions): Promis
       blockHashes.push(await sha256Buffer(buf));
     }
 
-    const cleanFolder = folder.replace(/^\/+|\/+$/g, '') || (classifyFileCategory(file.name, file.type) === 'video' ? '视频素材' : '办公文档');
+    const cat = classifyFileCategory(file.name, file.type);
+    const fallbackFolder = cat === 'video' ? '视频' : cat === 'image' ? '图片' : '我的同步目录';
+    const cleanFolder = folder.replace(/^\/+|\/+$/g, '') || fallbackFolder;
     const relPath = `${cleanFolder}/${file.name}`;
 
     // 3. Handshake with Master Server to discover existing blocks (delta sync)
@@ -221,7 +287,7 @@ export async function startResumableBlockUpload(opts: UploadFileOptions): Promis
 
     return session.id;
   } catch (err) {
-    onError?.(err instanceof Error ? err.message : '文件分块上传失败');
+    onError?.(err instanceof Error ? err.message : '文件上传失败');
     return null;
   }
 }
@@ -276,24 +342,22 @@ async function pumpMissingBlocks(params: {
       onSpeedSample?.(instantBps, data.session.bytesSavedDelta);
       onSessionUpdate?.(data.session);
 
-      // Gentle pacing in remote mode so users can clearly observe and test Pause/Resume mid-flight
       if (linkMode === 'remote' && missingIndices.length > 3) {
         await new Promise((r) => window.setTimeout(r, 95));
       } else if (missingIndices.length > 6) {
-        await new Promise((r) => window.setTimeout(r, 35));
+        await new Promise((r) => window.setTimeout(r, 25));
       }
     } catch (err) {
       if ((err as Error).name === 'AbortError' || ctx.paused || ctx.cancelled) {
         return;
       }
-      onError?.(err instanceof Error ? err.message : '传输中断，可随时点击恢复续传');
+      onError?.(err instanceof Error ? err.message : '传输中断，可随时点击继续');
       return;
     }
   }
 
   if (ctx.paused || ctx.cancelled) return;
 
-  // Complete & atomically assemble blocks on Master Server
   const completeRes = await fetch(`/api/transfers/${sessionId}/complete`, {
     method: 'POST',
     headers: {
@@ -302,7 +366,7 @@ async function pumpMissingBlocks(params: {
   });
   if (!completeRes.ok) {
     const errData = await completeRes.json().catch(() => ({}));
-    onError?.(errData.error || '主服务器合并文件块失败');
+    onError?.(errData.error || '主服务器合并文件失败');
     return;
   }
 
@@ -350,7 +414,7 @@ export async function resumeTransfer(
   callbacks.onSessionUpdate?.(session);
 
   if (!ctx) {
-    callbacks.onError?.('浏览器刷新后本地文件句柄已释放，请重新拖入同名文件，系统将自动跳过已传分块继续续传。');
+    callbacks.onError?.('刷新后本地文件句柄已释放，重新拖入同名文件即可自动续传。');
     return false;
   }
 
@@ -379,33 +443,4 @@ export async function cancelTransfer(sessionId: string, authToken: string): Prom
   if (!res.ok) return null;
   const data = (await res.json()) as { session: TransferSession };
   return data.session;
-}
-
-export function hasLocalHandleForTransfer(sessionId: string): boolean {
-  return activeUploadMap.has(sessionId);
-}
-
-/**
- * Generates a realistic multi-block sample file in memory so users can test true BEP block slicing,
- * pause/resume mid-flight, and subsequent incremental delta block reuse (skipping unchanged blocks).
- */
-export function buildDeltaBenchmarkFile(revision: 1 | 2): File {
-  const blockSize = 128 * 1024; // 128 KiB blocks
-  const blockCount = 18; // ~2.25 MB across 18 blocks -> visibly testable for pause/resume & delta reuse
-  const totalBytes = blockSize * blockCount;
-  const data = new Uint8Array(totalBytes);
-
-  for (let b = 0; b < blockCount; b++) {
-    // Blocks 0..13 stay identical across revision 1 and 2 (78% delta block reuse!)
-    // Blocks 14..17 change in revision 2 to prove real SHA-256 delta sync
-    const seed = b >= 14 && revision === 2 ? (b * 37 + 99) & 0xff : (b * 19 + 7) & 0xff;
-    data.fill(seed, b * blockSize, (b + 1) * blockSize);
-    // Stamp block index marker at start of each block
-    data[b * blockSize] = b;
-    data[b * blockSize + 1] = b >= 14 && revision === 2 ? 2 : 1;
-  }
-
-  return new File([data], '剪辑工程增量测试包_SyncPulse_BEP.docx', {
-    type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  });
 }

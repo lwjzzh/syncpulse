@@ -1,4 +1,4 @@
-export type FileCategory = 'video' | 'document' | 'other';
+export type FileCategory = 'video' | 'image' | 'document' | 'other';
 export type StorageMode = 'local_mirror' | 'cloud_placeholder';
 export type SyncState = 'synced' | 'syncing' | 'conflict';
 export type LinkMode = 'lan' | 'remote';
@@ -107,6 +107,7 @@ export interface StorageSummary {
   localCapacityBytes: number;
   reclaimedByPlaceholderBytes: number;
   videoBytes: number;
+  imageBytes: number;
   documentBytes: number;
   otherBytes: number;
   conflictAndVersionBytes: number;
@@ -146,6 +147,7 @@ export interface WsServerEvent {
     | 'folder:deleted'
     | 'transfer:updated'
     | 'device:updated'
+    | 'device:deleted'
     | 'storage:updated'
     | 'settings:updated';
   payload: unknown;
@@ -176,6 +178,12 @@ export function classifyFileCategory(fileName: string, mimeType = ''): FileCateg
     ['mp4', 'mov', 'mkv', 'avi', 'webm', 'm4v', 'flv', 'wmv', 'ts'].includes(ext)
   ) {
     return 'video';
+  }
+  if (
+    mimeType.startsWith('image/') ||
+    ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'avif', 'heic', 'heif', 'ico', 'tif', 'tiff'].includes(ext)
+  ) {
+    return 'image';
   }
   if (
     mimeType.includes('pdf') ||

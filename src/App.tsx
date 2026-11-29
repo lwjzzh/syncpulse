@@ -12,7 +12,6 @@ import type {
   WsServerEvent,
 } from './shared/types';
 import {
-  buildDeltaBenchmarkFile,
   cancelTransfer,
   pauseTransfer,
   resumeTransfer,
@@ -24,20 +23,13 @@ import { TopToolbar, type ViewMode } from './components/TopToolbar';
 import { FileGridView } from './components/FileGridView';
 import { FileListView } from './components/FileListView';
 import { FileInspectorDrawer } from './components/FileInspectorDrawer';
-import { TransferDashboard, type ThroughputPoint } from './components/TransferDashboard';
+import { FileContextMenu, type ContextMenuState } from './components/FileContextMenu';
+import { FilePreviewModal } from './components/FilePreviewModal';
+import { FileActionModal, type FileDialogState } from './components/FileActionModal';
+import { TransferDashboard } from './components/TransferDashboard';
 import { StorageOptimizer } from './components/StorageOptimizer';
 import { ConflictsView } from './components/ConflictsView';
 import { DevicesAndAgentView } from './components/DevicesAndAgentView';
-
-function buildInitialThroughput(): ThroughputPoint[] {
-  const now = Date.now();
-  const baseValues = [0, 18.4, 62.5, 98.2, 112.8, 108.4, 84.1, 42.6, 14.2, 0];
-  return baseValues.map((val, idx) => {
-    const d = new Date(now - (baseValues.length - 1 - idx) * 6000);
-    const label = `${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
-    return { time: label, speedMBs: val };
-  });
-}
 
 export default function App() {
   const [authToken, setAuthToken] = useState<string | null>(null);
@@ -57,6 +49,7 @@ export default function App() {
     localCapacityBytes: 512 * 1024 ** 3,
     reclaimedByPlaceholderBytes: 0,
     videoBytes: 0,
+    imageBytes: 0,
     documentBytes: 0,
     otherBytes: 0,
     conflictAndVersionBytes: 0,
@@ -81,13 +74,17 @@ export default function App() {
   const [viewMode, setViewMode] = useState<ViewMode>('grid');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedFileId, setSelectedFileId] = useState<string | null>(null);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [previewFileId, setPreviewFileId] = useState<string | null>(null);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [actionDialog, setActionDialog] = useState<FileDialogState>(null);
+
   const [activeDeviceId, setActiveDeviceId] = useState<string>('PC-A-9F3C');
   const [linkMode, setLinkMode] = useState<LinkMode>('lan');
   const [compressionEnabled, setCompressionEnabled] = useState(true);
   const [wsConnected, setWsConnected] = useState(false);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const [throughputHistory, setThroughputHistory] = useState<ThroughputPoint[]>(buildInitialThroughput);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
@@ -96,49 +93,10 @@ export default function App() {
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToastMessage(null), 3400);
+    toastTimerRef.current = window.setTimeout(() => setToastMessage(null), 3200);
   }, []);
 
-  const pushThroughputSample = useCallback((bytesPerSec: number) => {
-    const mbps = Number((bytesPerSec / (1024 * 1024)).toFixed(1));
-    const d = new Date();
-    const label = `${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
-    setThroughputHistory((prev) => [...prev.slice(-17), { time: label, speedMBs: mbps }]);
-  }, []);
-
-  const loadBootstrap = useCallback(async (token: string) => {
-    const res = await fetch('/api/bootstrap', {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    if (res.status === 401) {
-      // Attempt silent session re-acquisition after server restart
-      const sessionRes = await fetch('/api/auth/session', { method: 'POST' });
-      if (sessionRes.status === 401) {
-        setRequiresPasscode(true);
-        return;
-      }
-      const sessData = (await sessionRes.json().catch(() => ({}))) as { token?: string };
-      if (sessData.token) {
-        setAuthToken(sessData.token);
-        const retryRes = await fetch('/api/bootstrap', {
-          headers: { Authorization: `Bearer ${sessData.token}` },
-        });
-        if (retryRes.ok) {
-          const data = (await retryRes.json()) as BootstrapPayload;
-          setFiles(data.files);
-          setDevices(data.devices);
-          setSyncFolders(data.syncFolders || []);
-          setTransfers(data.transfers);
-          setStorage(data.storage);
-          setSettings(data.settings);
-          setLinkMode(data.settings.defaultLinkMode);
-          setCompressionEnabled(data.settings.remoteCompression);
-        }
-      }
-      return;
-    }
-    if (!res.ok) throw new Error('加载同步空间数据失败');
-    const data = (await res.json()) as BootstrapPayload;
+  const applyBootstrap = useCallback((data: BootstrapPayload) => {
     setFiles(data.files);
     setDevices(data.devices);
     setSyncFolders(data.syncFolders || []);
@@ -155,7 +113,35 @@ export default function App() {
     }
   }, []);
 
-  // Automatically recovers from 401 if the server restarted in the background
+  const loadBootstrap = useCallback(
+    async (token: string) => {
+      const res = await fetch('/api/bootstrap', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.status === 401) {
+        const sessionRes = await fetch('/api/auth/session', { method: 'POST' });
+        if (sessionRes.status === 401) {
+          setRequiresPasscode(true);
+          return;
+        }
+        const sessData = (await sessionRes.json().catch(() => ({}))) as { token?: string };
+        if (sessData.token) {
+          setAuthToken(sessData.token);
+          const retryRes = await fetch('/api/bootstrap', {
+            headers: { Authorization: `Bearer ${sessData.token}` },
+          });
+          if (retryRes.ok) {
+            applyBootstrap((await retryRes.json()) as BootstrapPayload);
+          }
+        }
+        return;
+      }
+      if (!res.ok) throw new Error('加载同步空间数据失败');
+      applyBootstrap((await res.json()) as BootstrapPayload);
+    },
+    [applyBootstrap]
+  );
+
   const authedFetch = useCallback(
     async (input: string, init: RequestInit = {}): Promise<Response> => {
       const headers = new Headers(init.headers || {});
@@ -179,7 +165,6 @@ export default function App() {
     [authToken]
   );
 
-  // Initial session establishment
   useEffect(() => {
     let mounted = true;
     (async () => {
@@ -208,7 +193,6 @@ export default function App() {
     };
   }, [loadBootstrap, showToast]);
 
-  // Real-time WebSocket connection with idempotent event handlers & reconnect state reconciliation
   useEffect(() => {
     if (!authToken) return;
     let ws: WebSocket | null = null;
@@ -238,23 +222,18 @@ export default function App() {
             const incoming = parsed.payload as SyncFile;
             setFiles((prev) => {
               const exists = prev.some((f) => f.id === incoming.id);
-              if (exists) {
-                return prev.map((f) => (f.id === incoming.id ? incoming : f));
-              }
-              return [incoming, ...prev];
+              return exists ? prev.map((f) => (f.id === incoming.id ? incoming : f)) : [incoming, ...prev];
             });
           } else if (parsed.type === 'file:deleted') {
             const { id } = parsed.payload as { id: string };
             setFiles((prev) => prev.filter((f) => f.id !== id));
             setSelectedFileId((prev) => (prev === id ? null : prev));
+            setPreviewFileId((prev) => (prev === id ? null : prev));
           } else if (parsed.type === 'transfer:updated') {
             const incoming = parsed.payload as TransferSession;
             setTransfers((prev) => {
               const exists = prev.some((t) => t.id === incoming.id);
-              if (exists) {
-                return prev.map((t) => (t.id === incoming.id ? incoming : t));
-              }
-              return [incoming, ...prev];
+              return exists ? prev.map((t) => (t.id === incoming.id ? incoming : t)) : [incoming, ...prev];
             });
           } else if (parsed.type === 'device:updated') {
             const incoming = parsed.payload as DeviceNode;
@@ -262,11 +241,12 @@ export default function App() {
               const exists = prev.some((d) => d.id === incoming.id);
               return exists ? prev.map((d) => (d.id === incoming.id ? incoming : d)) : [...prev, incoming];
             });
+          } else if (parsed.type === 'device:deleted') {
+            const { id } = parsed.payload as { id: string };
+            setDevices((prev) => prev.filter((d) => d.id !== id));
           } else if (parsed.type === 'folder:updated') {
             const incoming = parsed.payload as SyncFolder[];
-            if (Array.isArray(incoming)) {
-              setSyncFolders(incoming);
-            }
+            if (Array.isArray(incoming)) setSyncFolders(incoming);
           } else if (parsed.type === 'folder:deleted') {
             const { id } = parsed.payload as { id: string };
             setSyncFolders((prev) => prev.filter((f) => f.id !== id));
@@ -291,7 +271,6 @@ export default function App() {
     };
 
     connect();
-
     return () => {
       disposed = true;
       if (reconnectTimer) window.clearTimeout(reconnectTimer);
@@ -314,7 +293,7 @@ export default function App() {
       if (!authToken || fileList.length === 0) return;
       const devId = activeDevice?.id || 'PC-A-9F3C';
       const devName = activeDevice?.name || '电脑A';
-      const activeFolderTarget = selectedFolder || syncFolders.find((f) => f.deviceId === devId) || null;
+      const activeFolderTarget = selectedFolder || syncFolders.find((f) => f.deviceId === devId) || syncFolders[0] || null;
 
       for (const file of fileList) {
         const webkitRel = (file as File & { webkitRelativePath?: string }).webkitRelativePath || '';
@@ -322,11 +301,7 @@ export default function App() {
           ? selectedFolder.name
           : webkitRel.includes('/')
             ? webkitRel.slice(0, webkitRel.lastIndexOf('/'))
-            : activeSection === 'videos'
-              ? '视频素材'
-              : activeSection === 'documents'
-                ? '办公文档'
-                : activeFolderTarget?.name || '';
+            : activeFolderTarget?.name || '我的同步目录';
 
         await startResumableBlockUpload({
           file,
@@ -343,64 +318,33 @@ export default function App() {
               return exists ? prev.map((t) => (t.id === session.id ? session : t)) : [session, ...prev];
             });
           },
-          onSpeedSample: (bps) => pushThroughputSample(bps),
-          onCompleted: (syncedFile, completedSession) => {
-            const reusedPct =
-              completedSession.totalBlocks > 0
-                ? Math.round((completedSession.reusedIndices.length / completedSession.totalBlocks) * 100)
-                : 0;
-            showToast(
-              reusedPct > 0
-                ? `${syncedFile.name} 增量同步完成（跳过 ${reusedPct}% 已有数据块）`
-                : `${syncedFile.name} 已校验落盘并推送至所有在线电脑`
-            );
+          onCompleted: (syncedFile) => {
+            showToast(`「${syncedFile.name}」上传完成，已同步至局域网空间`);
           },
           onError: (msg) => showToast(msg),
         });
       }
     },
-    [
-      authToken,
-      activeDevice,
-      selectedFolder,
-      syncFolders,
-      activeSection,
-      linkMode,
-      compressionEnabled,
-      pushThroughputSample,
-      showToast,
-    ]
+    [authToken, activeDevice, selectedFolder, syncFolders, linkMode, compressionEnabled, showToast]
   );
-
-  const handleRunDeltaTest = async (revision: 1 | 2) => {
-    const file = buildDeltaBenchmarkFile(revision);
-    showToast(
-      revision === 1
-        ? '已启动 v1 基准测试包（18 分块），您可立即点击“暂停”测试断点续传'
-        : '已启动 v2 增量测试包（仅修改后 4 块），主服将自动跳过前 14 块'
-    );
-    await handleUploadFiles([file]);
-  };
 
   const handlePauseTransfer = async (sessionId: string) => {
     if (!authToken) return;
     const session = await pauseTransfer(sessionId, authToken);
     if (session) {
       setTransfers((prev) => prev.map((t) => (t.id === session.id ? session : t)));
-      showToast(`已暂停「${session.fileName}」，断点已持久化至主服务器`);
+      showToast(`已暂停「${session.fileName}」`);
     }
   };
 
   const handleResumeTransfer = async (sessionId: string) => {
     if (!authToken) return;
-    showToast('正在从主服断点位图恢复缺失数据块传输...');
     await resumeTransfer(sessionId, authToken, {
       onSessionUpdate: (session) => {
         setTransfers((prev) => prev.map((t) => (t.id === session.id ? session : t)));
       },
-      onSpeedSample: (bps) => pushThroughputSample(bps),
       onCompleted: (syncedFile) => {
-        showToast(`${syncedFile.name} 断点续传完成并已落盘`);
+        showToast(`「${syncedFile.name}」续传完成`);
       },
       onError: (msg) => showToast(msg),
     });
@@ -428,8 +372,8 @@ export default function App() {
       setStorage(data.storage);
       showToast(
         nextMode === 'cloud_placeholder'
-          ? `已将「${file.name}」转为仅主服占位，释放 ${formatBytes(file.sizeBytes, 1)} 本机空间`
-          : `已将「${file.name}」恢复为本地镜像`
+          ? `已释放「${file.name}」本机空间，原件保留在主服务器`
+          : `已将「${file.name}」恢复为本地保存`
       );
     }
   };
@@ -445,7 +389,7 @@ export default function App() {
       const data = (await res.json()) as { reclaimedCount: number; storage: StorageSummary; files: SyncFile[] };
       setFiles(data.files);
       setStorage(data.storage);
-      showToast(`已将 ${data.reclaimedCount} 个冷视频转为仅主服占位，本机空间已优化`);
+      showToast(`已将 ${data.reclaimedCount} 个冷视频转为仅主服占位`);
     }
   };
 
@@ -458,21 +402,6 @@ export default function App() {
     document.body.appendChild(link);
     link.click();
     link.remove();
-  };
-
-  const handleSimulateConflict = async (file: SyncFile) => {
-    if (!authToken) return;
-    const res = await authedFetch(`/api/files/${file.id}/simulate-conflict`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        deviceId: 'PC-B-7F2A',
-        deviceName: '电脑B',
-      }),
-    });
-    if (res.ok) {
-      showToast(`已生成 Syncthing 冲突副本，可前往「冲突与历史版本」处理`);
-    }
   };
 
   const handleResolveConflict = async (
@@ -489,7 +418,7 @@ export default function App() {
       const data = (await res.json()) as { files: SyncFile[]; storage: StorageSummary };
       setFiles(data.files);
       setStorage(data.storage);
-      showToast('冲突副本已处理并同步至所有终端');
+      showToast('冲突文件已处理');
     }
   };
 
@@ -503,7 +432,7 @@ export default function App() {
     if (res.ok) {
       const data = (await res.json()) as { file: SyncFile };
       setFiles((prev) => prev.map((f) => (f.id === data.file.id ? data.file : f)));
-      showToast(`已将「${file.name}」回滚至所选历史版本`);
+      showToast(`已恢复「${file.name}」到所选历史版本`);
     }
   };
 
@@ -519,7 +448,7 @@ export default function App() {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      return { ok: false, error: data.error || '更新文件失败' };
+      return { ok: false, error: data.error || '操作失败' };
     }
     if (data.file) {
       setFiles((prev) => prev.map((f) => (f.id === data.file.id ? data.file : f)));
@@ -527,7 +456,7 @@ export default function App() {
     if (data.syncFolders) {
       setSyncFolders(data.syncFolders);
     }
-    showToast(patch.folderId ? '文件已移动至目标同步目录并广播至所有电脑' : '文件已重命名并同步至所有电脑');
+    showToast(patch.folderId ? '已移动到目标目录' : '重命名成功');
     return { ok: true };
   };
 
@@ -540,8 +469,14 @@ export default function App() {
       const data = (await res.json()) as { storage: StorageSummary };
       setFiles((prev) => prev.filter((f) => f.id !== file.id));
       setStorage(data.storage);
-      setSelectedFileId(null);
-      showToast(`已从同步空间移除「${file.name}」`);
+      if (selectedFileId === file.id) {
+        setSelectedFileId(null);
+        setInspectorOpen(false);
+      }
+      if (previewFileId === file.id) {
+        setPreviewFileId(null);
+      }
+      showToast(`已删除「${file.name}」`);
     }
   };
 
@@ -565,7 +500,7 @@ export default function App() {
     };
     setDevices((prev) => [...prev, data.device]);
     if (data.syncFolders) setSyncFolders(data.syncFolders);
-    showToast(`已添加「${data.device.name}」并创建共享同步目录，现在可直接下载一键安装程序`);
+    showToast(`已添加「${data.device.name}」`);
     return data;
   };
 
@@ -583,7 +518,7 @@ export default function App() {
       const data = (await res.json()) as { device: DeviceNode; syncFolders?: SyncFolder[] };
       setDevices((prev) => prev.map((d) => (d.id === data.device.id ? data.device : d)));
       if (data.syncFolders) setSyncFolders(data.syncFolders);
-      showToast(`已更新「${data.device.name}」信息`);
+      showToast(`已更新「${data.device.name}」`);
     }
   };
 
@@ -596,20 +531,8 @@ export default function App() {
       const data = (await res.json()) as { devices: DeviceNode[]; syncFolders?: SyncFolder[] };
       setDevices(data.devices);
       if (data.syncFolders) setSyncFolders(data.syncFolders);
-      showToast('已移除该电脑');
+      showToast('已移除电脑');
     }
-  };
-
-  const handleRotateDeviceToken = async (deviceId: string): Promise<string | null> => {
-    if (!authToken) return null;
-    const res = await authedFetch(`/api/devices/${deviceId}/rotate-token`, {
-      method: 'POST',
-    });
-    if (!res.ok) return null;
-    const data = (await res.json()) as { device: DeviceNode; plainToken: string };
-    setDevices((prev) => prev.map((d) => (d.id === data.device.id ? data.device : d)));
-    showToast('已重置设备同步令牌');
-    return data.plainToken;
   };
 
   const handleAddSyncFolder = async (payload: {
@@ -627,7 +550,7 @@ export default function App() {
     if (!res.ok) return false;
     const data = (await res.json()) as { syncFolders: SyncFolder[] };
     setSyncFolders(data.syncFolders);
-    showToast(`已添加共享同步目录「${payload.name}」，所有电脑现在都能看到它`);
+    showToast(`已添加同步目录「${payload.name}」`);
     return true;
   };
 
@@ -644,7 +567,7 @@ export default function App() {
     if (res.ok) {
       const data = (await res.json()) as { syncFolders: SyncFolder[] };
       setSyncFolders(data.syncFolders);
-      showToast('同步目录设置已更新并同步至所有电脑');
+      showToast('目录设置已更新');
     }
   };
 
@@ -657,7 +580,7 @@ export default function App() {
       const data = (await res.json()) as { syncFolders: SyncFolder[] };
       setSyncFolders(data.syncFolders);
       if (selectedFolderId === folderId) setSelectedFolderId(null);
-      showToast('已取消同步该目录');
+      showToast('已移除同步目录');
     }
   };
 
@@ -665,6 +588,7 @@ export default function App() {
     setActiveSection('all');
     setSelectedFolderId(folderId);
     setSelectedFileId(null);
+    setInspectorOpen(false);
   };
 
   const handleRequestPairingCode = useCallback(
@@ -693,7 +617,7 @@ export default function App() {
       }
       setActiveDeviceId(data.device.id);
       if (data.syncFolders) setSyncFolders(data.syncFolders);
-      showToast(`已通过 6 位配对码成功绑定本机为「${data.device.name}」`);
+      showToast(`已绑定本机为「${data.device.name}」`);
       return { ok: true, deviceName: data.device.name };
     },
     [authToken, authedFetch, showToast]
@@ -711,7 +635,7 @@ export default function App() {
       setSettings(data.settings);
       if (patch.defaultLinkMode) setLinkMode(patch.defaultLinkMode);
       if (typeof patch.remoteCompression === 'boolean') setCompressionEnabled(patch.remoteCompression);
-      showToast('同步偏好已保存并同步至所有电脑');
+      showToast('设置已保存');
     }
   };
 
@@ -723,9 +647,7 @@ export default function App() {
       body: JSON.stringify({ passcode }),
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      return { ok: false, error: data.error || '更新口令失败' };
-    }
+    if (!res.ok) return { ok: false, error: data.error || '更新失败' };
     if (data.settings) setSettings(data.settings);
     return { ok: true };
   };
@@ -740,7 +662,7 @@ export default function App() {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.token) {
-      setPasscodeError(data.error || '口令验证失败');
+      setPasscodeError(data.error || '密码不正确');
       return;
     }
     setAuthToken(data.token);
@@ -753,11 +675,11 @@ export default function App() {
     }
   };
 
-  // Filtered files for Finder grid/list
   const visibleFiles = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return files.filter((f) => {
       if (activeSection === 'all' && selectedFolderId && f.folderId !== selectedFolderId) return false;
+      if (activeSection === 'images' && f.category !== 'image') return false;
       if (activeSection === 'videos' && f.category !== 'video') return false;
       if (activeSection === 'documents' && f.category !== 'document') return false;
       if (q) {
@@ -776,9 +698,15 @@ export default function App() {
     [files, selectedFileId]
   );
 
+  const previewFile = useMemo(
+    () => files.find((f) => f.id === previewFileId) || null,
+    [files, previewFileId]
+  );
+
   const counts = useMemo(
     () => ({
       all: files.length,
+      images: files.filter((f) => f.category === 'image').length,
       videos: files.filter((f) => f.category === 'video').length,
       documents: files.filter((f) => f.category === 'document').length,
       conflicts: files.filter((f) => f.isConflict).length,
@@ -788,9 +716,11 @@ export default function App() {
   );
 
   const isFileBrowser =
-    activeSection === 'all' || activeSection === 'videos' || activeSection === 'documents';
+    activeSection === 'all' ||
+    activeSection === 'images' ||
+    activeSection === 'videos' ||
+    activeSection === 'documents';
 
-  // Passcode Lock Screen (only when personal passcode is explicitly configured)
   if (requiresPasscode) {
     return (
       <div className="h-screen w-screen bg-[#F5F5F7] flex items-center justify-center p-6">
@@ -802,17 +732,17 @@ export default function App() {
             <Lock className="w-5 h-5" />
           </div>
           <h1 className="text-[17.5px] font-semibold tracking-[-0.01em] text-[#1D1D1F]">
-            云脉同步 · 局域网空间已锁定
+            云脉同步 · 请输入访问密码
           </h1>
           <p className="text-[12.5px] text-[#6E6E73] mt-1">
-            请输入个人访问口令以连接局域网主服务器同步空间
+            输入密码后即可连接局域网同步空间
           </p>
           <input
             type="password"
             autoFocus
             value={passcodeInput}
             onChange={(e) => setPasscodeInput(e.target.value)}
-            placeholder="输入个人访问口令"
+            placeholder="输入访问密码"
             className="mt-5 w-full h-10 px-3.5 text-[13.5px] bg-white border border-black/[0.14] rounded-[8px] focus:outline-none focus:border-[#007AFF] focus:ring-2 focus:ring-[#007AFF]/18"
           />
           {passcodeError && <p className="mt-2 text-[12px] text-[#DC2626]">{passcodeError}</p>}
@@ -820,7 +750,7 @@ export default function App() {
             type="submit"
             className="mt-4 w-full h-10 rounded-[8px] bg-gradient-to-b from-[#1A88FF] to-[#007AFF] hover:from-[#0E7DF7] hover:to-[#006BE0] text-white text-[13.5px] font-medium shadow-[0_1px_2px_rgba(0,122,255,0.28)] transition-all cursor-pointer"
           >
-            解锁同步空间
+            解锁进入
           </button>
         </form>
       </div>
@@ -834,7 +764,7 @@ export default function App() {
           <div className="w-10 h-10 rounded-xl bg-gradient-to-b from-[#1A88FF] to-[#007AFF] text-white flex items-center justify-center shadow-[0_2px_6px_rgba(0,122,255,0.28)]">
             <Server className="w-5 h-5" />
           </div>
-          <span className="text-[13px] text-[#86868B]">正在连接局域网主服务器并同步全局块索引...</span>
+          <span className="text-[13px] text-[#86868B]">正在连接局域网主服务器...</span>
         </div>
       </div>
     );
@@ -855,12 +785,10 @@ export default function App() {
         e.preventDefault();
         setIsDraggingOver(false);
         const dropped = Array.from(e.dataTransfer.files || []);
-        if (dropped.length > 0) {
-          handleUploadFiles(dropped);
-        }
+        if (dropped.length > 0) handleUploadFiles(dropped);
       }}
     >
-      {/* Hidden File & Directory Inputs */}
+      {/* Hidden File & Folder Inputs */}
       <input
         ref={fileInputRef}
         type="file"
@@ -885,21 +813,25 @@ export default function App() {
         }}
       />
 
-      {/* Left macOS Finder Sidebar */}
+      {/* Left Sidebar */}
       <Sidebar
         activeSection={activeSection}
         selectedFolderId={selectedFolderId}
         onSelectSection={(sec) => {
           setActiveSection(sec);
           setSelectedFolderId(null);
-          if (sec !== 'all' && sec !== 'videos' && sec !== 'documents') {
+          setContextMenu(null);
+          if (sec !== 'all' && sec !== 'images' && sec !== 'videos' && sec !== 'documents') {
             setSelectedFileId(null);
+            setInspectorOpen(false);
           }
         }}
         onSelectFolder={(folderId) => {
           setActiveSection('all');
           setSelectedFolderId(folderId);
           setSelectedFileId(null);
+          setInspectorOpen(false);
+          setContextMenu(null);
         }}
         counts={counts}
         devices={devices}
@@ -908,7 +840,7 @@ export default function App() {
         wsConnected={wsConnected}
       />
 
-      {/* Right Main Area */}
+      {/* Right Workspace */}
       <div className="flex-1 min-w-0 flex flex-col h-full overflow-hidden">
         <TopToolbar
           activeSection={activeSection}
@@ -926,20 +858,31 @@ export default function App() {
           onChangeActiveDevice={setActiveDeviceId}
           onTriggerFileUpload={() => fileInputRef.current?.click()}
           onTriggerFolderUpload={() => folderInputRef.current?.click()}
+          hasSelectedFile={Boolean(selectedFile)}
+          inspectorOpen={inspectorOpen}
+          onToggleInspector={() => setInspectorOpen((v) => !v)}
         />
 
         <div className="flex-1 min-h-0 flex overflow-hidden relative">
           <div className="flex-1 min-w-0 flex flex-col overflow-hidden bg-white">
             <main className="flex-1 min-w-0 overflow-y-auto bg-white">
-              {isFileBrowser && (
+              {isFileBrowser && authToken && (
                 <>
                   {viewMode === 'grid' ? (
                     <FileGridView
                       files={visibleFiles}
                       selectedFileId={selectedFileId}
                       selectedFolder={selectedFolder}
+                      authToken={authToken}
                       onSelectFile={(f) => setSelectedFileId(f.id)}
-                      onToggleStorageMode={handleToggleStorageMode}
+                      onClearSelection={() => setSelectedFileId(null)}
+                      onPreviewFile={(f) => setPreviewFileId(f.id)}
+                      onContextMenuFile={(e, f) =>
+                        setContextMenu({ x: e.clientX, y: e.clientY, file: f })
+                      }
+                      onContextMenuEmpty={(e) =>
+                        setContextMenu({ x: e.clientX, y: e.clientY, file: null })
+                      }
                       onUploadClick={() => fileInputRef.current?.click()}
                     />
                   ) : (
@@ -947,9 +890,17 @@ export default function App() {
                       files={visibleFiles}
                       selectedFileId={selectedFileId}
                       selectedFolder={selectedFolder}
+                      authToken={authToken}
                       onSelectFile={(f) => setSelectedFileId(f.id)}
-                      onToggleStorageMode={handleToggleStorageMode}
+                      onClearSelection={() => setSelectedFileId(null)}
+                      onPreviewFile={(f) => setPreviewFileId(f.id)}
                       onDownloadFile={handleDownloadFile}
+                      onContextMenuFile={(e, f) =>
+                        setContextMenu({ x: e.clientX, y: e.clientY, file: f })
+                      }
+                      onContextMenuEmpty={(e) =>
+                        setContextMenu({ x: e.clientX, y: e.clientY, file: null })
+                      }
                       onUploadClick={() => fileInputRef.current?.click()}
                     />
                   )}
@@ -960,21 +911,14 @@ export default function App() {
                 <TransferDashboard
                   transfers={transfers}
                   storage={storage}
-                  throughputHistory={throughputHistory}
                   linkMode={linkMode}
-                  compressionEnabled={compressionEnabled}
                   onChangeLinkMode={(mode) => {
                     setLinkMode(mode);
                     handleSaveSettings({ defaultLinkMode: mode });
                   }}
-                  onToggleCompression={(enabled) => {
-                    setCompressionEnabled(enabled);
-                    handleSaveSettings({ remoteCompression: enabled });
-                  }}
                   onPause={handlePauseTransfer}
                   onResume={handleResumeTransfer}
                   onCancel={handleCancelTransfer}
-                  onRunDeltaTest={handleRunDeltaTest}
                   onTriggerFileUpload={() => fileInputRef.current?.click()}
                 />
               )}
@@ -997,6 +941,7 @@ export default function App() {
                   onSelectFile={(f) => {
                     setActiveSection('all');
                     setSelectedFileId(f.id);
+                    setInspectorOpen(true);
                   }}
                 />
               )}
@@ -1006,11 +951,9 @@ export default function App() {
                   devices={devices}
                   syncFolders={syncFolders}
                   settings={settings}
-                  authToken={authToken}
                   onAddDevice={handleAddDevice}
                   onUpdateDevice={handleUpdateDevice}
                   onDeleteDevice={handleDeleteDevice}
-                  onRotateDeviceToken={handleRotateDeviceToken}
                   onAddSyncFolder={handleAddSyncFolder}
                   onUpdateSyncFolder={handleUpdateSyncFolder}
                   onDeleteSyncFolder={handleDeleteSyncFolder}
@@ -1023,47 +966,39 @@ export default function App() {
               )}
             </main>
 
-            {/* Quiet Authentic macOS Finder Bottom Status Bar (File Views Only) */}
+            {/* Quiet Bottom Status Bar */}
             {isFileBrowser && (
               <footer className="h-[28px] px-5 border-t border-black/[0.07] bg-[#FBFBFD] flex items-center justify-between text-[11px] text-[#86868B] tabular-nums shrink-0 select-none">
                 <div className="flex items-center gap-2 min-w-0 truncate">
-                  <span>{visibleFiles.length} 个项目</span>
-                  <span aria-hidden="true">·</span>
-                  {selectedFile ? (
-                    <span className="text-[#1D1D1F] truncate">
-                      已选「{selectedFile.name}」({formatBytes(selectedFile.sizeBytes, 1)})
-                    </span>
-                  ) : (
-                    <span>
-                      当前视图共{' '}
-                      {formatBytes(
-                        visibleFiles.reduce((sum, f) => sum + f.sizeBytes, 0),
-                        1
-                      )}
-                    </span>
+                  <span>{visibleFiles.length} 个文件</span>
+                  {selectedFile && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-[#1D1D1F] truncate">
+                        已选「{selectedFile.name}」({formatBytes(selectedFile.sizeBytes, 1)})
+                      </span>
+                    </>
                   )}
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  <span>
-                    本机可用 {formatBytes(Math.max(0, storage.localCapacityBytes - storage.localUsedBytes), 1)}
-                  </span>
+                  <span>右键文件可预览、下载、重命名或移动</span>
                   <span aria-hidden="true">·</span>
-                  <span>{wsConnected ? '局域网实时同步中' : '正在重连局域网主服'}</span>
+                  <span>{wsConnected ? '局域网已连接' : '重连中'}</span>
                 </div>
               </footer>
             )}
           </div>
 
-          {/* Right macOS Finder Quick Look / Inspector Drawer */}
-          {isFileBrowser && authToken && (
+          {/* On-Demand Right File Inspector (Closed by default for wide Baidu Netdisk workspace) */}
+          {isFileBrowser && inspectorOpen && selectedFile && authToken && (
             <FileInspectorDrawer
               file={selectedFile}
               syncFolders={syncFolders}
               authToken={authToken}
-              onClose={() => setSelectedFileId(null)}
+              onClose={() => setInspectorOpen(false)}
+              onPreviewFile={(f) => setPreviewFileId(f.id)}
               onToggleStorageMode={handleToggleStorageMode}
               onDownloadFile={handleDownloadFile}
-              onSimulateConflict={handleSimulateConflict}
               onRestoreVersion={handleRestoreVersion}
               onUpdateFile={handleUpdateFile}
               onDeleteFile={handleDeleteFile}
@@ -1076,18 +1011,71 @@ export default function App() {
               <div className="w-12 h-12 rounded-2xl bg-white shadow-sm flex items-center justify-center text-[#007AFF] mb-3">
                 <Upload className="w-6 h-6" />
               </div>
-              <p className="text-[15px] font-semibold text-[#1D1D1F]">
-                松开即可启动局域网分块增量上传
-              </p>
+              <p className="text-[15px] font-semibold text-[#1D1D1F]">松开即可上传到当前目录</p>
               <p className="text-[12.5px] text-[#6E6E73] mt-1">
-                视频将自动截取首帧缩略图与时长，支持断点续传并实时推送至所有局域网电脑
+                图片与视频将自动生成预览图，并实时同步到局域网内其他电脑
               </p>
             </div>
           )}
         </div>
       </div>
 
-      {/* Subtle macOS Floating Feedback Toast */}
+      {/* Right-Click Context Menu */}
+      <FileContextMenu
+        menu={contextMenu}
+        syncFolders={syncFolders}
+        viewMode={viewMode}
+        onClose={() => setContextMenu(null)}
+        onPreview={(f) => setPreviewFileId(f.id)}
+        onDownload={handleDownloadFile}
+        onRename={(f) => setActionDialog({ type: 'rename', file: f })}
+        onMoveToFolder={(f, folderId) => handleUpdateFile(f.id, { folderId })}
+        onToggleStorageMode={handleToggleStorageMode}
+        onOpenDetails={(f) => {
+          setSelectedFileId(f.id);
+          setInspectorOpen(true);
+        }}
+        onDelete={(f) => setActionDialog({ type: 'delete', file: f })}
+        onUploadFile={() => fileInputRef.current?.click()}
+        onUploadFolder={() => folderInputRef.current?.click()}
+        onChangeViewMode={setViewMode}
+        onRefresh={() => {
+          if (authToken) {
+            loadBootstrap(authToken)
+              .then(() => showToast('列表已刷新'))
+              .catch(() => {});
+          }
+        }}
+      />
+
+      {/* Lightbox Image / Video / PDF Preview Modal */}
+      {authToken && (
+        <FilePreviewModal
+          file={previewFile}
+          files={visibleFiles}
+          authToken={authToken}
+          onClose={() => setPreviewFileId(null)}
+          onNavigate={(nextFile) => {
+            setPreviewFileId(nextFile.id);
+            setSelectedFileId(nextFile.id);
+          }}
+          onDownload={handleDownloadFile}
+          onOpenDetails={(f) => {
+            setSelectedFileId(f.id);
+            setInspectorOpen(true);
+          }}
+        />
+      )}
+
+      {/* Rename & Delete Modal Dialogs */}
+      <FileActionModal
+        dialog={actionDialog}
+        onClose={() => setActionDialog(null)}
+        onConfirmRename={(f, newName) => handleUpdateFile(f.id, { name: newName })}
+        onConfirmDelete={handleDeleteFile}
+      />
+
+      {/* Subtle Floating Toast */}
       {toastMessage && (
         <div className="fixed bottom-9 right-5 z-50 max-w-md px-4 py-2.5 rounded-xl bg-[#1D1D1F]/92 text-white text-[12.5px] shadow-[0_8px_24px_rgba(0,0,0,0.16)] backdrop-blur-md">
           {toastMessage}

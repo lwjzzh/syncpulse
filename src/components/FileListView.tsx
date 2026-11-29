@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
@@ -6,10 +6,12 @@ import {
   CheckCircle2,
   Cloud,
   Download,
+  Eye,
   FileText,
   Film,
   Folder,
-  HardDrive,
+  Image as ImageIcon,
+  MoreHorizontal,
   Upload,
 } from 'lucide-react';
 import type { SyncFile, SyncFolder } from '../shared/types';
@@ -20,25 +22,85 @@ import {
   getDocumentVisual,
 } from '../lib/format';
 
-type SortField = 'name' | 'sizeBytes' | 'updatedAt' | 'category';
+type SortField = 'name' | 'sizeBytes' | 'updatedAt';
 
 interface FileListViewProps {
   files: SyncFile[];
   selectedFileId: string | null;
   selectedFolder: SyncFolder | null;
+  authToken: string;
   onSelectFile: (file: SyncFile) => void;
-  onToggleStorageMode: (file: SyncFile) => void;
+  onClearSelection: () => void;
+  onPreviewFile: (file: SyncFile) => void;
   onDownloadFile: (file: SyncFile) => void;
+  onContextMenuFile: (e: React.MouseEvent, file: SyncFile) => void;
+  onContextMenuEmpty: (e: React.MouseEvent) => void;
   onUploadClick: () => void;
+}
+
+function ListThumbnail({
+  src,
+  alt,
+  kind,
+}: {
+  src: string;
+  alt: string;
+  kind: 'image' | 'video';
+}) {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  if (kind === 'image') {
+    return (
+      <div className="w-9 h-9 rounded-[6px] bg-[#F2F2F5] overflow-hidden ring-1 ring-inset ring-black/[0.08] shrink-0 flex items-center justify-center">
+        {src && !failed ? (
+          <img
+            src={src}
+            alt={alt}
+            loading="lazy"
+            referrerPolicy="no-referrer"
+            onError={() => setFailed(true)}
+            className="w-full h-full object-cover"
+          />
+        ) : (
+          <ImageIcon className="w-4 h-4 text-[#86868B]" />
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="w-11 h-7 rounded-[5px] bg-[#1D1D1F] overflow-hidden ring-1 ring-inset ring-black/[0.1] shrink-0 flex items-center justify-center">
+      {src && !failed ? (
+        <img
+          src={src}
+          alt={alt}
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          onError={() => setFailed(true)}
+          className="w-full h-full object-cover"
+        />
+      ) : (
+        <Film className="w-3.5 h-3.5 text-white/70" />
+      )}
+    </div>
+  );
 }
 
 export function FileListView({
   files,
   selectedFileId,
   selectedFolder,
+  authToken,
   onSelectFile,
-  onToggleStorageMode,
+  onClearSelection,
+  onPreviewFile,
   onDownloadFile,
+  onContextMenuFile,
+  onContextMenuEmpty,
   onUploadClick,
 }: FileListViewProps) {
   const [sortField, setSortField] = useState<SortField>('updatedAt');
@@ -50,7 +112,6 @@ export function FileListView({
       let cmp = 0;
       if (sortField === 'name') cmp = a.name.localeCompare(b.name, 'zh-CN');
       else if (sortField === 'sizeBytes') cmp = a.sizeBytes - b.sizeBytes;
-      else if (sortField === 'category') cmp = a.category.localeCompare(b.category);
       else cmp = new Date(a.updatedAt).getTime() - new Date(b.updatedAt).getTime();
       return sortAsc ? cmp : -cmp;
     });
@@ -76,20 +137,30 @@ export function FileListView({
   };
 
   return (
-    <div className="w-full min-h-full flex flex-col">
+    <div
+      className="w-full min-h-full flex flex-col"
+      onClick={onClearSelection}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        onContextMenuEmpty(e);
+      }}
+    >
       {selectedFolder && (
-        <div className="px-6 py-3 border-b border-black/[0.06] bg-[#FAFAFC]/80 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="px-6 py-2.5 border-b border-black/[0.06] bg-[#FAFAFC]/80 flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="flex items-center gap-2 min-w-0">
             <Folder className="w-4 h-4 text-[#007AFF] shrink-0" />
-            <span className="text-[13px] font-semibold text-[#1D1D1F] whitespace-nowrap">
+            <span className="text-[12.5px] font-medium text-[#1D1D1F] whitespace-nowrap">
               {selectedFolder.deviceName} · {selectedFolder.name}
             </span>
             <span className="text-[11.5px] font-mono text-[#86868B] truncate">
               {selectedFolder.localPath}
             </span>
           </div>
-          <span className="text-[12px] text-[#6E6E73] tabular-nums whitespace-nowrap">
-            {files.length} 个项目 · {selectedFolder.syncMode === 'bidirectional' ? '局域网双向全量同步' : '冷视频按需占位'}
+          <span className="text-[11.5px] text-[#86868B] tabular-nums whitespace-nowrap">
+            {files.length} 个文件 · {selectedFolder.syncMode === 'bidirectional' ? '双向同步' : '按需占位'}
           </span>
         </div>
       )}
@@ -99,99 +170,116 @@ export function FileListView({
           <div className="w-12 h-12 rounded-2xl bg-[#F5F5F7] border border-black/[0.07] flex items-center justify-center mb-4">
             <Upload className="w-5 h-5 text-[#86868B]" />
           </div>
-          <p className="text-[14.5px] font-medium text-[#1D1D1F]">当前目录或筛选条件下暂无文件</p>
+          <p className="text-[15px] font-medium text-[#1D1D1F]">
+            {selectedFolder ? `「${selectedFolder.name}」还是空的` : '同步空间还是空的'}
+          </p>
+          <p className="text-[12.5px] text-[#86868B] mt-1 max-w-sm">
+            直接拖入图片、视频或文档，或点击下方按钮上传。
+          </p>
           <button
             type="button"
-            onClick={onUploadClick}
-            className="mt-4 px-4 py-2 rounded-[8px] bg-[#007AFF] hover:bg-[#0066D6] text-white text-[12.5px] font-medium shadow-[0_1px_2px_rgba(0,122,255,0.28)] transition-colors cursor-pointer"
+            onClick={(e) => {
+              e.stopPropagation();
+              onUploadClick();
+            }}
+            className="mt-5 px-4 py-2 rounded-[8px] bg-[#007AFF] hover:bg-[#0066D6] text-white text-[13px] font-medium shadow-[0_1px_2px_rgba(0,122,255,0.28)] transition-colors cursor-pointer"
           >
-            上传文件到此目录
+            上传文件
           </button>
         </div>
       ) : (
         <div className="w-full overflow-x-auto">
-          <table className="w-full border-collapse text-left">
+          <table className="w-full border-collapse text-left select-none">
             <thead className="sticky top-0 z-10">
               <tr className="border-b border-black/[0.08] text-[11.5px] font-medium text-[#86868B] bg-[#FBFBFD]/95 backdrop-blur-md">
-                <th className="py-2 pl-6 pr-3">
+                <th className="py-2.5 pl-6 pr-3">
                   <button
                     type="button"
-                    onClick={() => toggleSort('name')}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleSort('name');
+                    }}
                     className="hover:text-[#1D1D1F] cursor-pointer whitespace-nowrap"
                   >
-                    名称{renderSortIcon('name')}
+                    文件名{renderSortIcon('name')}
                   </button>
                 </th>
-                <th className="py-2 px-3 whitespace-nowrap">同步与占位状态</th>
-                <th className="py-2 px-3 text-right">
+                <th className="py-2.5 px-3 text-right">
                   <button
                     type="button"
-                    onClick={() => toggleSort('sizeBytes')}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleSort('sizeBytes');
+                    }}
                     className="hover:text-[#1D1D1F] cursor-pointer whitespace-nowrap"
                   >
-                    大小 / 分块{renderSortIcon('sizeBytes')}
+                    大小{renderSortIcon('sizeBytes')}
                   </button>
                 </th>
-                <th className="py-2 px-3 whitespace-nowrap">
+                <th className="py-2.5 px-3 whitespace-nowrap">状态</th>
+                <th className="py-2.5 px-3 text-right">
                   <button
                     type="button"
-                    onClick={() => toggleSort('category')}
-                    className="hover:text-[#1D1D1F] cursor-pointer whitespace-nowrap"
-                  >
-                    时长 / 类型{renderSortIcon('category')}
-                  </button>
-                </th>
-                <th className="py-2 px-3 whitespace-nowrap">来源电脑</th>
-                <th className="py-2 px-3 text-right">
-                  <button
-                    type="button"
-                    onClick={() => toggleSort('updatedAt')}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleSort('updatedAt');
+                    }}
                     className="hover:text-[#1D1D1F] cursor-pointer whitespace-nowrap"
                   >
                     修改时间{renderSortIcon('updatedAt')}
                   </button>
                 </th>
-                <th className="py-2 pl-3 pr-6 text-right whitespace-nowrap">操作</th>
+                <th className="py-2.5 pl-3 pr-6 text-right whitespace-nowrap w-[112px]">操作</th>
               </tr>
             </thead>
             <tbody className="text-[13px]">
               {sortedFiles.map((file) => {
                 const selected = selectedFileId === file.id;
                 const isVideo = file.category === 'video';
+                const isImage = file.category === 'image';
                 const isPlaceholder = file.storageMode === 'cloud_placeholder';
                 const doc = getDocumentVisual(file.name);
+                const imgSrc =
+                  file.thumbnailUrl ||
+                  (file.hasPhysicalFile
+                    ? `/api/files/${file.id}/download?inline=1&token=${encodeURIComponent(authToken)}`
+                    : '');
 
                 return (
                   <tr
                     key={file.id}
-                    onClick={() => onSelectFile(file)}
-                    className={`group h-[44px] border-b border-black/[0.04] transition-colors duration-100 cursor-pointer ${
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSelectFile(file);
+                    }}
+                    onDoubleClick={(e) => {
+                      e.stopPropagation();
+                      onPreviewFile(file);
+                    }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onSelectFile(file);
+                      onContextMenuFile(e, file);
+                    }}
+                    className={`group h-[48px] border-b border-black/[0.04] transition-colors duration-100 cursor-pointer ${
                       selected
-                        ? 'bg-[#007AFF]/[0.1]'
-                        : 'even:bg-[#FAFAFC]/75 hover:bg-[#F2F2F7]/80'
+                        ? 'bg-[#007AFF]/[0.09]'
+                        : 'hover:bg-[#F5F5F7]/85'
                     }`}
                   >
-                    <td className="py-1.5 pl-6 pr-3 max-w-[340px]">
+                    <td className="py-1.5 pl-6 pr-3 max-w-[420px]">
                       <div className="flex items-center gap-3 min-w-0">
-                        {isVideo ? (
-                          <div className="w-11 h-[26px] rounded-[4px] bg-[#1D1D1F] overflow-hidden ring-1 ring-inset ring-black/[0.1] shrink-0 flex items-center justify-center">
-                            {file.thumbnailUrl ? (
-                              <img
-                                src={file.thumbnailUrl}
-                                alt={file.name}
-                                referrerPolicy="no-referrer"
-                                className="w-full h-full object-cover"
-                              />
-                            ) : (
-                              <Film className="w-3.5 h-3.5 text-white/70" />
-                            )}
-                          </div>
+                        {isImage ? (
+                          <ListThumbnail src={imgSrc} alt={file.name} kind="image" />
+                        ) : isVideo ? (
+                          <ListThumbnail src={file.thumbnailUrl || ''} alt={file.name} kind="video" />
                         ) : (
                           <div
-                            className="w-7 h-7 rounded-[6px] flex items-center justify-center shrink-0"
+                            className="w-8 h-8 rounded-[6px] flex items-center justify-center shrink-0"
                             style={{ backgroundColor: doc.tintBg, color: doc.accentColor }}
                           >
-                            <FileText className="w-3.5 h-3.5" />
+                            <FileText className="w-4 h-4" />
                           </div>
                         )}
                         <div className="min-w-0">
@@ -203,47 +291,37 @@ export function FileListView({
                           >
                             {file.name}
                           </div>
-                          <div className="text-[11px] text-[#86868B] truncate">{file.folder}</div>
+                          <div className="text-[11px] text-[#86868B] truncate flex items-center gap-1.5">
+                            <span>{file.folder}</span>
+                            {isVideo && file.durationSec !== null && (
+                              <span className="font-mono">· {formatDuration(file.durationSec)}</span>
+                            )}
+                          </div>
                         </div>
                       </div>
                     </td>
 
+                    <td className="py-1.5 px-3 text-right whitespace-nowrap font-mono tabular-nums text-[12.5px] text-[#1D1D1F]">
+                      {formatBytes(file.sizeBytes, 1)}
+                    </td>
+
                     <td className="py-1.5 px-3 whitespace-nowrap text-[12px]">
                       {file.syncState === 'conflict' ? (
-                        <span className="inline-flex items-center gap-1.5 text-[#D97706]">
+                        <span className="inline-flex items-center gap-1 text-[#D97706]">
                           <AlertTriangle className="w-3.5 h-3.5" />
-                          <span>{file.isConflict ? '冲突副本' : '存在冲突'}</span>
+                          <span>冲突</span>
                         </span>
                       ) : isPlaceholder ? (
-                        <span className="inline-flex items-center gap-1.5 text-[#007AFF]">
+                        <span className="inline-flex items-center gap-1 text-[#007AFF]">
                           <Cloud className="w-3.5 h-3.5" />
-                          <span>仅主服占位</span>
+                          <span>仅主服</span>
                         </span>
                       ) : (
-                        <span className="inline-flex items-center gap-1.5 text-[#16A34A]">
+                        <span className="inline-flex items-center gap-1 text-[#16A34A]">
                           <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>本地已同步</span>
+                          <span>已同步</span>
                         </span>
                       )}
-                    </td>
-
-                    <td className="py-1.5 px-3 text-right whitespace-nowrap font-mono tabular-nums text-[12px]">
-                      <div className="text-[#1D1D1F]">{formatBytes(file.sizeBytes, 1)}</div>
-                      <div className="text-[10.5px] text-[#86868B]">{file.blockCount} 块</div>
-                    </td>
-
-                    <td className="py-1.5 px-3 whitespace-nowrap text-[12px] text-[#6E6E73]">
-                      {isVideo ? (
-                        <span className="font-mono tabular-nums text-[#1D1D1F]">
-                          {formatDuration(file.durationSec)}
-                        </span>
-                      ) : (
-                        <span>{doc.label}</span>
-                      )}
-                    </td>
-
-                    <td className="py-1.5 px-3 whitespace-nowrap text-[12px] text-[#6E6E73]">
-                      {file.originDeviceName}
                     </td>
 
                     <td className="py-1.5 px-3 text-right whitespace-nowrap text-[12px] text-[#86868B] tabular-nums">
@@ -251,40 +329,40 @@ export function FileListView({
                     </td>
 
                     <td className="py-1.5 pl-3 pr-6 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1">
-                        {isVideo && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onToggleStorageMode(file);
-                            }}
-                            className="px-2 py-1 rounded-md text-[11.5px] text-[#007AFF] hover:bg-[#007AFF]/10 transition-colors cursor-pointer"
-                            title={isPlaceholder ? '下载到本地镜像' : '释放本机空间，保留主服占位'}
-                          >
-                            {isPlaceholder ? (
-                              <span className="inline-flex items-center gap-1">
-                                <HardDrive className="w-3 h-3" />
-                                拉取本地
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1">
-                                <Cloud className="w-3 h-3" />
-                                释放空间
-                              </span>
-                            )}
-                          </button>
-                        )}
+                      <div className="inline-flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onPreviewFile(file);
+                          }}
+                          className="p-1.5 rounded-md text-[#6E6E73] hover:text-[#007AFF] hover:bg-black/[0.05] transition-colors cursor-pointer"
+                          title="预览"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                        </button>
                         <button
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
                             onDownloadFile(file);
                           }}
-                          className="p-1.5 rounded-md text-[#6E6E73] hover:text-[#1D1D1F] hover:bg-black/[0.06] transition-colors cursor-pointer"
-                          title="下载文件"
+                          className="p-1.5 rounded-md text-[#6E6E73] hover:text-[#1D1D1F] hover:bg-black/[0.05] transition-colors cursor-pointer"
+                          title="下载"
                         >
                           <Download className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectFile(file);
+                            onContextMenuFile(e, file);
+                          }}
+                          className="p-1.5 rounded-md text-[#6E6E73] hover:text-[#1D1D1F] hover:bg-black/[0.05] transition-colors cursor-pointer"
+                          title="更多操作"
+                        >
+                          <MoreHorizontal className="w-3.5 h-3.5" />
                         </button>
                       </div>
                     </td>

@@ -141,17 +141,6 @@ export function removeVaultFile(relPath: string): void {
   }
 }
 
-export function writeSeedCompanionFile(relPath: string, content: string): void {
-  const fullPath = resolveConfinedPath(VAULT_DIR, relPath);
-  const parentDir = path.dirname(fullPath);
-  if (!fs.existsSync(parentDir)) {
-    fs.mkdirSync(parentDir, { recursive: true });
-  }
-  if (!fs.existsSync(fullPath)) {
-    fs.writeFileSync(fullPath, content, 'utf-8');
-  }
-}
-
 export function renameVaultFile(oldRelPath: string, newRelPath: string): void {
   const srcPath = resolveConfinedPath(VAULT_DIR, oldRelPath);
   const dstPath = resolveConfinedPath(VAULT_DIR, newRelPath);
